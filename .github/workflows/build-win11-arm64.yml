@@ -26,6 +26,12 @@ jobs:
         shell: pwsh
         run: Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}
 
+      - name: Install QEMU (qemu-img)
+        shell: pwsh
+        run: |
+          choco install qemu -y --no-progress
+          & "C:\Program Files\qemu\qemu-img.exe" --version
+
       - name: Build image (Route A)
         shell: pwsh
         env:

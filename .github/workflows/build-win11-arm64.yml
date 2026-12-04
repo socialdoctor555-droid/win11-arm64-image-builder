@@ -1,0 +1,83 @@
+name: Build Win11 ARM64 DroidVM image
+
+on:
+  workflow_dispatch:
+    inputs:
+      iso_url:
+        description: "Direct URL of the Win11 ARM64 ISO (from Microsoft's download page; links expire in 24h)"
+        required: true
+      password:
+        description: "Password for the local USER account"
+        required: true
+        default: "DroidVM"
+      compress:
+        description: "COMPRESS=1 (smaller qcow2, zstd clusters; needs a recent crosvm)"
+        required: true
+        default: "1"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show free disk space
+        shell: pwsh
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}
+
+      - name: Install QEMU (qemu-img)
+        shell: pwsh
+        run: |
+          choco install qemu -y --no-progress
+          & "C:\Program Files\qemu\qemu-img.exe" --version
+
+      - name: Patch builder (accept install.esd, list ISO sources)
+        shell: pwsh
+        run: |
+          $f = "$env:GITHUB_WORKSPACE\windows\build.ps1"
+          $c = Get-Content $f -Raw
+          $old = '    if (-not (Test-Path $wim)) { throw "$wim not found in ISO" }'
+          $new = @'
+    Write-Host "[iso] sources:"; Get-ChildItem "${isoLetter}:\sources" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^install|\.wim$|\.esd$|\.swm$' } | Format-Table Name, Length | Out-String | Write-Host
+    if (-not (Test-Path $wim)) {
+        $esd = "${isoLetter}:\sources\install.esd"
+        if (Test-Path $esd) { $wim = $esd } else { throw "$wim not found in ISO (and no install.esd)" }
+    }
+'@
+          if (-not $c.Contains($old)) { throw "patch anchor not found" }
+          Set-Content $f ($c.Replace($old, $new)) -NoNewline
+
+      - name: Build image (Route A)
+        shell: pwsh
+        env:
+          SRC_ISO: ${{ inputs.iso_url }}
+          DVM_PASSWORD: ${{ inputs.password }}
+          COMPRESS: ${{ inputs.compress }}
+        run: |
+          $env:OUT_QCOW          = "win11-droidvm.qcow2"
+          $env:OUT_VMPKG         = "win11-droidvm.vmpkg"
+          $env:DRIVERS_DIR       = "https://github.com/HuJK/gunyah-guest-drivers-windows/releases/download/dev/gunyah-arm64-drivers.zip"
+          $env:OPENSSH_SRC       = "https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-ARM64-v10.0.0.0.msi"
+          $env:DVM_USERNAME      = "USER"
+          $env:SSH_PUBKEY        = ""
+          $env:DISK_SIZE_MB      = "40960"
+          $env:VMPKG_COMPRESSION = "auto"
+          $env:EMS_SAC_SOURCE    = "skip"
+          $env:DRIVER_DIR        = "ZIP/drivers"
+          $env:DRIVER_INSTALL    = "NetKVM rdmapool pvmpower vioinput viostor vioscsi viosnd viofs"
+          $env:DRIVER_CERT       = "ZIP/DroidVM_Test.cer"
+          $env:PATH              = "C:\Program Files\qemu;" + $env:PATH
+          $env:QEMU_IMG_INSTALL  = "1"
+          & "$env:GITHUB_WORKSPACE\windows\build.ps1"
+
+      - name: Upload result
+        uses: actions/upload-artifact@v4
+        with:
+          name: win11-droidvm-image
+          path: |
+            win11-droidvm.qcow2
+            win11-droidvm.vmpkg
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error

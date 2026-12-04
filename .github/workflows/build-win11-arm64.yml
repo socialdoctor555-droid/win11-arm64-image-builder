@@ -32,6 +32,22 @@ jobs:
           choco install qemu -y --no-progress
           & "C:\Program Files\qemu\qemu-img.exe" --version
 
+      - name: Patch builder (accept install.esd, list ISO sources)
+        shell: pwsh
+        run: |
+          $f = "$env:GITHUB_WORKSPACE\windows\build.ps1"
+          $c = Get-Content $f -Raw
+          $old = '    if (-not (Test-Path $wim)) { throw "$wim not found in ISO" }'
+          $new = @'
+    Write-Host "[iso] sources:"; Get-ChildItem "${isoLetter}:\sources" -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^install|\.wim$|\.esd$|\.swm$' } | Format-Table Name, Length | Out-String | Write-Host
+    if (-not (Test-Path $wim)) {
+        $esd = "${isoLetter}:\sources\install.esd"
+        if (Test-Path $esd) { $wim = $esd } else { throw "$wim not found in ISO (and no install.esd)" }
+    }
+'@
+          if (-not $c.Contains($old)) { throw "patch anchor not found" }
+          Set-Content $f ($c.Replace($old, $new)) -NoNewline
+
       - name: Build image (Route A)
         shell: pwsh
         env:
